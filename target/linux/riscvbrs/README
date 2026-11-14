@@ -39,8 +39,22 @@ QEMU 启动
 
 为什么必须传 DTB
 ----------------
-edk2 这类 UEFI 固件走 ACPI 路线，不会给内核提供设备树；而 RISC-V 上的 Linux 仍然依赖 DT
-描述硬件，所以内核从 EFI 入口启动后会拿不到任何设备、静默失败（表现为复位重启）。
+这是 RISC-V 与 ARM 的关键差异，不是权宜之计。
+
+ARM 的 EFI stub 在 drivers/firmware/efi/libstub/fdt.c 里走 efi_install_fdt()：
+先看 dtb= 命令行，再查 DEVICE_TREE_GUID 这个 EFI 配置表，最后实在没有才生成空树。
+所以 ARM 上固件把 DTB 放进配置表，内核自己就能拿到，armsr 不需要手动放 dtb。
+
+RISC-V 没有这条路径。drivers/firmware/efi/libstub/riscv.c 的 efi_enter_kernel() 只把
+调用方传入的 fdt 塞进 a1 就跳：
+
+    /* 2. a0 should contain hartid
+     * 3. a1 should DT address */
+    jump_kernel(hartid, fdt);
+
+它不查配置表、不认 dtb=、也不生成空树。所以 RISC-V 内核的 DT 只能来自加载器
+（GRUB 的 devicetree 命令 / QEMU -dtb / CONFIG_BUILTIN_DTB）。
+
 grub-efi.cfg 里因此有：
 
     if [ -f /efi/openwrt/qemu-virt.dtb ]; then
@@ -50,12 +64,36 @@ grub-efi.cfg 里因此有：
 真机若由固件（U-Boot/UEFI）自带 DT，删掉 ESP 里的 qemu-virt.dtb 即自动跳过；换板子时替换
 该文件为自己的 DTB 即可。
 
+ACPI 路线（不需要 DT）
+---------------------
+rv64gc 子目标内核已开 ACPI（target/linux/riscvbrs/rv64gc/config-6.18 里 CONFIG_ACPI=y），
+ESP 上不放 dtb 也能完整启动，已验证到 shell：
+
+    ACPI: SPCR: console: uart,mmio,0x10000000,115200   → 串口靠 SPCR，早于 DT 之前就有了
+    ACPI: Using RINTC for interrupt routing            → 中断拓扑来自 RHCT
+    RSCV0003:00: ttyS0 at MMIO 0x10000000 ... is a 16550A
+    virtio_blk virtio0: [vda] 344639 512-byte logical blocks
+    VFS: Mounted root (ext4 filesystem) readonly       → rootfs 挂上
+    procd: - init -                                    → 起服务
+
+关键点：virtio-mmio 在 ACPI 下靠 _HID "LNRO0005" 枚举（drivers/virtio/virtio_mmio.c 的
+virtio_mmio_acpi_match），QEMU 的 RISC-V virt ACPI builder 会生成这些 DSDT 节点，
+所以不需要 PCIe 也能拿到根盘。
+
+ACPI 模式下板型来自 SMBIOS（/sys/devices/virtual/dmi/id/），board_name 由
+lib/preinit/01_sysinfo_acpi 生成，例如 qemu 上是 qemu-qemu-virtual-machine。
+
+两条路怎么选：
+- QEMU 快速验证/最小依赖 → ACPI（不放 dtb，少一步）
+- 真机、需要完整硬件描述、RISC-V 专属控制器（PLIC/clk/pinctrl 等多为 DT-only）→ 用 DT
+
 串口
 ----
 grub cmdline 默认 console=ttyS0 console=ttySIF0 earlycon：
 - 真机（8250 / designware）→ ttyS0
-- QEMU virt（uart0 是 SiFive UART）→ ttySIF0
-不存在的 console 会被内核忽略，两边通用。
+- QEMU virt + DT（uart0 是 SiFive UART）→ ttySIF0
+- QEMU virt + ACPI（SPCR 描述为 ns16550）→ ttyS0
+不存在的 console 会被内核忽略，几种组合通用。
 
 构建注意
 --------

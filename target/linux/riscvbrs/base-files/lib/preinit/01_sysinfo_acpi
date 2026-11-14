@@ -46,7 +46,7 @@ do_sysinfo_riscv64() {
 
 	echo "$vendor $product" > /tmp/sysinfo/model
 
-	sanitize_name_arm64 /tmp/sysinfo/model > /tmp/sysinfo/board_name
+	sanitize_name_riscv64 /tmp/sysinfo/model > /tmp/sysinfo/board_name
 }
 
 boot_hook_add preinit_main do_sysinfo_riscv64
