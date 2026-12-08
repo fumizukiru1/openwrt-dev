@@ -1,0 +1,70 @@
+RISC-V Boot and Runtime Services (UEFI) target
+==============================================
+
+生成可在 UEFI（EDK2 / 板载 UEFI 固件）引导的 RISC-V 镜像，与 arm64 的 armsr 相对应。
+
+命名依据：arm64 那边叫 armsr，取自 Arm SystemReady（`BOARDNAME:=Arm SystemReady (EFI) compliant`）。
+SystemReady 是 Arm 的商标与认证计划，RISC-V 没有对等认证，对应的官方规范是
+RISC-V Boot and Runtime Services (BRS) specification（riscv-non-isa/riscv-brs），
+因此这里取 riscvbrs / "RISC-V Boot and Runtime Services (UEFI) compliant"。
+OS-A profile 层面遵循 RISC-V Platform Specification：要求 SBI + UEFI + ACPI 发现机制，
+并符合 RVA22U64 / RVA22S64 profile —— 这正是 rva22u64 子目标的来源。
+
+镜像为 GPT 布局：EFI System Partition(64M) + rootfs(104M)，ESP 上是 GRUB EFI + 内核 + grub.cfg。
+
+子目标
+------
+- rv64gc   RV64GC (G+C) 基础 ISA，QEMU virt 与通用板卡用这个
+- rva22u64 RVA22U64 profile
+
+产物
+----
+  openwrt-riscvbrs-rv64gc-generic-ext4-combined-efi.img.gz     可直接 dd / 挂给虚机（推荐）
+  openwrt-riscvbrs-rv64gc-generic-squashfs-combined-efi.img.gz 同上，squashfs 根
+  openwrt-riscvbrs-rv64gc-generic-kernel.bin                   裸内核 Image（-kernel / u-boot booti 用）
+  openwrt-riscvbrs-rv64gc-generic-rootfs.img.gz               根文件系统
+
+QEMU 启动
+---------
+1) 先把 DTB 放进 ESP（RISC-V 从 EFI 启动时内核拿不到 DT，见下）：
+     qemu-system-riscv64 -M virt,dumpdtb=qemu-virt.dtb -m 1024 -smp 2 -nographic
+     zcat openwrt-riscvbrs-rv64gc-generic-ext4-combined-efi.img.gz > openwrt.img
+     mcopy -o -i openwrt.img@@262144 qemu-virt.dtb ::/efi/openwrt/qemu-virt.dtb
+   （ESP 起始扇区 512，偏移 = 512*512 = 262144 字节）
+2) 启动：
+     qemu-system-riscv64 -M virt -m 1024 -smp 2 -nographic \
+       -drive file=/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd,if=pflash,format=raw,unit=0,readonly=on \
+       -drive file=vars.fd,if=pflash,format=raw,unit=1 \
+       -drive file=openwrt.img,format=raw,if=virtio
+
+为什么必须传 DTB
+----------------
+edk2 这类 UEFI 固件走 ACPI 路线，不会给内核提供设备树；而 RISC-V 上的 Linux 仍然依赖 DT
+描述硬件，所以内核从 EFI 入口启动后会拿不到任何设备、静默失败（表现为复位重启）。
+grub-efi.cfg 里因此有：
+
+    if [ -f /efi/openwrt/qemu-virt.dtb ]; then
+        devicetree /efi/openwrt/qemu-virt.dtb
+    fi
+
+真机若由固件（U-Boot/UEFI）自带 DT，删掉 ESP 里的 qemu-virt.dtb 即自动跳过；换板子时替换
+该文件为自己的 DTB 即可。
+
+串口
+----
+grub cmdline 默认 console=ttyS0 console=ttySIF0 earlycon：
+- 真机（8250 / designware）→ ttyS0
+- QEMU virt（uart0 是 SiFive UART）→ ttySIF0
+不存在的 console 会被内核忽略，两边通用。
+
+构建注意
+--------
+- root 用户构建需 export FORCE_UNSAFE_CONFIGURE=1（GNU tar 等 host 工具会拒绝 root）
+- CONFIG_TARGET_KERNEL_PARTSIZE 需 >= 64：RISC-V Image 约 22MB，默认 16MB 的 ESP 装不下
+  （mcopy 会报 Disk full）
+- UEFI 引导下 rootfs 挂载所需驱动必须内建(=y)：VIRTIO_BLK / VIRTIO_PCI / VIRTIO_MMIO /
+  BLK_DEV_NVME / SATA_AHCI / USB_STORAGE 等，模块化(=<m>)会在 "Waiting for root device ..." 卡住
+
+已验证
+------
+QEMU virt + RISC-V EDK2 固件：EDK2 → GRUB → 内核 → 挂载 rootfs → OpenWrt(procd) 启动成功。
