@@ -43,6 +43,7 @@ Package/grub2=$(call Package/grub2/Default,x86,pc)
 Package/grub2-efi=$(call Package/grub2/Default,x86,efi)
 Package/grub2-efi-arm=$(call Package/grub2/Default,armsr,efi)
 Package/grub2-efi-loongarch64=$(call Package/grub2/Default,loongarch64,efi)
+Package/grub2-efi-riscv64=$(call Package/grub2/Default,riscvbrs,efi)
 
 define Package/grub2-editenv
   CATEGORY:=Utilities
@@ -107,6 +108,12 @@ HOST_MAKE_FLAGS += \
 ifneq ($(BUILD_VARIANT),none)
   TARGET_CFLAGS := $(filter-out -O2 -O3 -fno-plt,$(TARGET_CFLAGS))
   MAKE_PATH := grub-core
+ifeq ($(ARCH),riscv64)
+  # grub-mkimage 2.12 未实现 R_RISCV_ALIGN 重定位（relocation 0x2b is not implemented yet），
+  # 关闭 linker relaxation 让汇编器不生成 ALIGN 重定位
+  TARGET_CFLAGS += -mno-relax
+  TARGET_LDFLAGS += -Wl,--no-relax
+endif
 endif
 
 ifeq ($(CONFIG_arm),y)
@@ -206,6 +213,19 @@ define Package/grub2-efi-loongarch64/install
 endef
 
 
+define Package/grub2-efi-riscv64/install
+	$(INSTALL_DIR) $(STAGING_DIR_IMAGE)/grub2
+	cp ./files/grub-early-gpt.cfg $(PKG_BUILD_DIR)/grub-early.cfg
+	$(STAGING_DIR_HOST)/bin/grub-mkimage \
+		-d $(PKG_BUILD_DIR)/grub-core \
+		-p /boot/grub \
+		-O riscv64-efi \
+		-c $(PKG_BUILD_DIR)/grub-early.cfg \
+		-o $(STAGING_DIR_IMAGE)/grub2/bootriscv64.efi \
+		boot chain configfile fat linux ls lsefi minicmd part_gpt part_msdos reboot search \
+		search_fs_uuid search_label serial efi_gop all_video gfxterm ext2 fdt
+endef
+
 define Package/grub2-editenv/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/grub-editenv $(1)/usr/sbin/
@@ -221,5 +241,6 @@ $(eval $(call BuildPackage,grub2))
 $(eval $(call BuildPackage,grub2-efi))
 $(eval $(call BuildPackage,grub2-efi-arm))
 $(eval $(call BuildPackage,grub2-efi-loongarch64))
+$(eval $(call BuildPackage,grub2-efi-riscv64))
 $(eval $(call BuildPackage,grub2-editenv))
 $(eval $(call BuildPackage,grub2-bios-setup))
